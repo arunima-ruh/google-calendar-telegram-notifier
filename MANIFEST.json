@@ -1,0 +1,333 @@
+{
+  "agent": {
+    "name": "Google Calendar Telegram Notifier",
+    "id": "google-calendar-telegram-notifier",
+    "version": "1.0.0",
+    "avatar": "📅",
+    "description": "Daily calendar summaries delivered to Telegram at 7:00 AM IST with historical tracking",
+    "author": "OpenClaw Builder",
+    "license": "MIT",
+    "created": "2026-03-31",
+    "updated": "2026-03-31"
+  },
+  "metadata": {
+    "domain": "Personal Productivity",
+    "primary_users": "Individual users",
+    "automation_type": "monitoring",
+    "schedule": "Daily at 7:00 AM IST (1:30 AM UTC)",
+    "cron_expression": "30 1 * * *",
+    "tone": "Friendly and helpful",
+    "complexity": "medium",
+    "setup_time_minutes": 10
+  },
+  "architecture": {
+    "generation_mode": "openclaw-native",
+    "orchestration": "lobster-dag",
+    "delivery": "message-tool",
+    "data_storage": "postgresql",
+    "skill_count": 4
+  },
+  "requirements": {
+    "system": [
+      "Linux/macOS/WSL",
+      "Python 3.8+",
+      "PostgreSQL 12+",
+      "OpenClaw installed"
+    ],
+    "environment_variables": [
+      {
+        "name": "PG_CONNECTION_STRING",
+        "required": true,
+        "description": "PostgreSQL connection string",
+        "example": "postgresql://user:pass@localhost:5432/openclaw"
+      },
+      {
+        "name": "GOOGLE_CALENDAR_CREDENTIALS",
+        "required": true,
+        "description": "OAuth2 client credentials JSON from Google Cloud Console",
+        "example": "{\"installed\":{\"client_id\":\"...\"}}"
+      },
+      {
+        "name": "GOOGLE_CALENDAR_TOKEN",
+        "required": true,
+        "description": "OAuth2 refresh token (generated via setup_auth.py)",
+        "example": "{\"token\":\"...\",\"refresh_token\":\"...\"}"
+      },
+      {
+        "name": "TELEGRAM_USER_ID",
+        "required": true,
+        "description": "Your numeric Telegram user ID",
+        "example": "123456789"
+      }
+    ],
+    "python_packages": [
+      "google-auth>=2.16.0",
+      "google-auth-oauthlib>=1.0.0",
+      "google-auth-httplib2>=0.1.0",
+      "google-api-python-client>=2.80.0",
+      "psycopg2-binary>=2.9.5"
+    ]
+  },
+  "skills": [
+    {
+      "skill_id": "data-writer",
+      "name": "Data Writer",
+      "type": "script",
+      "language": "bash",
+      "description": "Provisions PostgreSQL schema for historical event and summary tracking",
+      "source": "data_ingestion",
+      "status": "always_included",
+      "files": [
+        "skills/data-writer/schema.sql",
+        "skills/data-writer/provision.sh"
+      ],
+      "outputs": {
+        "tables": ["result_daily_events", "result_daily_summaries"],
+        "views": ["vw_recent_summaries", "vw_event_frequency_by_day", "vw_busiest_days"]
+      }
+    },
+    {
+      "skill_id": "google-calendar-fetcher",
+      "name": "Google Calendar Fetcher",
+      "type": "script",
+      "language": "python",
+      "description": "Fetches today's calendar events from Google Calendar API using OAuth2",
+      "source": "custom",
+      "status": "approved",
+      "depends_on": ["data-writer"],
+      "files": [
+        "skills/google-calendar-fetcher/fetch_events.py",
+        "skills/google-calendar-fetcher/setup_auth.py",
+        "skills/google-calendar-fetcher/requirements.txt"
+      ],
+      "outputs": {
+        "file": "/tmp/calendar_events_${RUN_ID}.json",
+        "format": "json",
+        "db_table": "result_daily_events"
+      },
+      "requires_env": [
+        "GOOGLE_CALENDAR_CREDENTIALS",
+        "GOOGLE_CALENDAR_TOKEN"
+      ]
+    },
+    {
+      "skill_id": "summary-formatter",
+      "name": "Summary Formatter",
+      "type": "script",
+      "language": "python",
+      "description": "Formats calendar events into a Telegram-friendly summary with emoji and structure",
+      "source": "custom",
+      "status": "approved",
+      "depends_on": ["google-calendar-fetcher"],
+      "files": [
+        "skills/summary-formatter/format_summary.py"
+      ],
+      "inputs": {
+        "file": "/tmp/calendar_events_${RUN_ID}.json",
+        "format": "json"
+      },
+      "outputs": {
+        "file": "/tmp/formatted_summary_${RUN_ID}.txt",
+        "format": "text",
+        "db_table": "result_daily_summaries"
+      }
+    },
+    {
+      "skill_id": "telegram-delivery",
+      "name": "Telegram Delivery",
+      "type": "native_tool",
+      "tool_name": "message",
+      "description": "Sends formatted summary via OpenClaw's native message() tool to Telegram",
+      "source": "native_tool",
+      "status": "approved",
+      "depends_on": ["summary-formatter"],
+      "files": [
+        "skills/telegram-delivery/send_message.sh"
+      ],
+      "inputs": {
+        "file": "/tmp/formatted_summary_${RUN_ID}.txt",
+        "format": "text"
+      },
+      "requires_env": [
+        "TELEGRAM_USER_ID"
+      ],
+      "note": "Uses OpenClaw's built-in Telegram integration — no bot token needed"
+    }
+  ],
+  "database_schema": {
+    "tables": [
+      {
+        "name": "result_daily_events",
+        "description": "Stores all calendar events fetched each day for historical tracking",
+        "write_mode": "upsert",
+        "conflict_columns": ["event_id", "date_key"],
+        "estimated_rows_per_day": 10,
+        "retention_days": null,
+        "columns": [
+          {"name": "id", "type": "UUID", "pk": true},
+          {"name": "run_id", "type": "UUID"},
+          {"name": "computed_at", "type": "TIMESTAMP"},
+          {"name": "event_id", "type": "VARCHAR(255)"},
+          {"name": "date_key", "type": "VARCHAR(10)"},
+          {"name": "event_title", "type": "VARCHAR(500)"},
+          {"name": "start_time", "type": "TIMESTAMP"},
+          {"name": "end_time", "type": "TIMESTAMP"},
+          {"name": "location", "type": "VARCHAR(500)"},
+          {"name": "attendees_count", "type": "INTEGER"},
+          {"name": "event_status", "type": "VARCHAR(50)"},
+          {"name": "is_all_day", "type": "BOOLEAN"},
+          {"name": "event_data", "type": "JSONB"}
+        ],
+        "indexes": [
+          "date_key",
+          "event_status",
+          "start_time",
+          "event_data (GIN)"
+        ]
+      },
+      {
+        "name": "result_daily_summaries",
+        "description": "Stores the formatted daily summary sent to Telegram",
+        "write_mode": "upsert",
+        "conflict_columns": ["date_key"],
+        "estimated_rows_per_day": 1,
+        "retention_days": null,
+        "columns": [
+          {"name": "id", "type": "UUID", "pk": true},
+          {"name": "run_id", "type": "UUID"},
+          {"name": "computed_at", "type": "TIMESTAMP"},
+          {"name": "date_key", "type": "VARCHAR(10)"},
+          {"name": "events_count", "type": "INTEGER"},
+          {"name": "summary_text", "type": "TEXT"},
+          {"name": "sent_at", "type": "TIMESTAMP"},
+          {"name": "delivery_status", "type": "VARCHAR(50)"}
+        ],
+        "indexes": [
+          "date_key",
+          "delivery_status"
+        ]
+      }
+    ]
+  },
+  "orchestration": {
+    "type": "lobster-dag",
+    "file": "orchestration/daily-notifier.dag.json",
+    "nodes": 4,
+    "edges": 3,
+    "max_execution_time_seconds": 300,
+    "retry_enabled": true,
+    "error_handling": "continue_if_possible"
+  },
+  "deployment": {
+    "install_script": "install.sh",
+    "test_script": "test.sh",
+    "target_directory": "~/.openclaw/agents/google-calendar-telegram-notifier",
+    "cron_setup": "automatic",
+    "estimated_install_time_minutes": 5
+  },
+  "documentation": {
+    "files": [
+      "README.md",
+      "QUICKSTART.md",
+      "ARCHITECTURE.md",
+      "MANIFEST.json"
+    ],
+    "examples": [
+      ".env.example"
+    ],
+    "guides": {
+      "setup": "QUICKSTART.md",
+      "architecture": "ARCHITECTURE.md",
+      "troubleshooting": "README.md#troubleshooting"
+    }
+  },
+  "customization": {
+    "easy": [
+      "Change notification time (cron expression)",
+      "Modify message format (format_summary.py)",
+      "Add/remove emoji",
+      "Filter event types"
+    ],
+    "medium": [
+      "Fetch from multiple calendars",
+      "Add weather information",
+      "Smart filtering (only meetings with > N attendees)",
+      "Custom timezone handling"
+    ],
+    "advanced": [
+      "Multi-channel delivery (Slack, Discord)",
+      "AI-powered summary generation",
+      "Event conflict detection",
+      "Calendar analytics dashboard"
+    ]
+  },
+  "analytics": {
+    "queries": {
+      "recent_summaries": "SELECT * FROM vw_recent_summaries LIMIT 10;",
+      "busiest_days": "SELECT * FROM vw_busiest_days;",
+      "event_frequency": "SELECT * FROM vw_event_frequency_by_day;",
+      "failed_deliveries": "SELECT * FROM result_daily_summaries WHERE delivery_status = 'failed';"
+    },
+    "insights": [
+      "Meeting frequency patterns by day of week",
+      "Average attendee count trends",
+      "Busiest days of the month",
+      "Delivery success rate"
+    ]
+  },
+  "testing": {
+    "unit_tests": 10,
+    "integration_tests": 2,
+    "test_script": "test.sh",
+    "dry_run_supported": true,
+    "test_coverage": [
+      "Environment validation",
+      "Database connectivity",
+      "Schema provisioning",
+      "Google Calendar API",
+      "Summary formatting",
+      "Telegram delivery (dry run)",
+      "End-to-end pipeline",
+      "Data integrity"
+    ]
+  },
+  "support": {
+    "documentation": "README.md, QUICKSTART.md, ARCHITECTURE.md",
+    "troubleshooting": "README.md#troubleshooting",
+    "logs": "lobster logs --name google-calendar-telegram-notifier",
+    "test_mode": "export DRY_RUN=true",
+    "database_queries": "ARCHITECTURE.md#monitoring--analytics"
+  },
+  "security": {
+    "credentials_storage": "environment_variables",
+    "oauth2_scope": "calendar.readonly",
+    "token_refresh": "automatic",
+    "database_access": "upsert_only",
+    "audit_logging": "run_id in all tables",
+    "sensitive_data": "Google credentials, PostgreSQL connection string"
+  },
+  "performance": {
+    "memory_usage_mb": 100,
+    "disk_usage_per_run_kb": 50,
+    "network_bandwidth_per_run_kb": 20,
+    "average_execution_time_seconds": 30,
+    "database_writes_per_run": "events_count + 1",
+    "api_calls_per_run": 1
+  },
+  "changelog": [
+    {
+      "version": "1.0.0",
+      "date": "2026-03-31",
+      "changes": [
+        "Initial release",
+        "OpenClaw-native architecture",
+        "Lobster DAG orchestration",
+        "PostgreSQL historical tracking",
+        "Google Calendar OAuth2 integration",
+        "Telegram delivery via message() tool",
+        "Comprehensive documentation",
+        "Automated testing suite"
+      ]
+    }
+  ]
+}

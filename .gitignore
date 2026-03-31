@@ -1,0 +1,25 @@
+# Environment and secrets
+.env
+.env.local
+
+# Temporary files
+/tmp/
+*.tmp
+*.log
+
+# Database dumps
+*.sql
+
+# Node modules (if using Node.js helpers)
+node_modules/
+
+# Python venv (if using Python helpers)
+venv/
+__pycache__/
+
+# macOS
+.DS_Store
+
+# Backup files
+*.bak
+*~

@@ -1,0 +1,120 @@
+{
+  "name": "google-calendar-telegram-notifier",
+  "description": "Daily calendar summary via Telegram at 7 AM IST",
+  "version": "1.0.0",
+  "metadata": {
+    "agent_id": "google-calendar-telegram-notifier",
+    "agent_name": "Google Calendar Telegram Notifier",
+    "avatar": "📅",
+    "schedule": "30 1 * * *",
+    "schedule_description": "Daily at 7:00 AM IST (1:30 AM UTC)",
+    "domain": "Personal Productivity",
+    "automation_type": "monitoring"
+  },
+  "environment": {
+    "required": [
+      "PG_CONNECTION_STRING",
+      "GOOGLE_CALENDAR_CREDENTIALS",
+      "GOOGLE_CALENDAR_TOKEN",
+      "TELEGRAM_USER_ID"
+    ],
+    "optional": []
+  },
+  "nodes": [
+    {
+      "id": "data-writer",
+      "name": "Data Writer",
+      "description": "Provision database schema for historical tracking",
+      "type": "exec",
+      "command": "./skills/data-writer/provision.sh",
+      "depends_on": [],
+      "retry": {
+        "max_attempts": 2,
+        "delay_seconds": 5
+      },
+      "timeout_seconds": 60
+    },
+    {
+      "id": "google-calendar-fetcher",
+      "name": "Google Calendar Fetcher",
+      "description": "Fetch today's events from Google Calendar API",
+      "type": "exec",
+      "command": "python3 ./skills/google-calendar-fetcher/fetch_events.py",
+      "depends_on": ["data-writer"],
+      "outputs": {
+        "events_json": "/tmp/calendar_events_${RUN_ID}.json"
+      },
+      "retry": {
+        "max_attempts": 3,
+        "delay_seconds": 10
+      },
+      "timeout_seconds": 120
+    },
+    {
+      "id": "summary-formatter",
+      "name": "Summary Formatter",
+      "description": "Format events into Telegram-friendly summary",
+      "type": "exec",
+      "command": "python3 ./skills/summary-formatter/format_summary.py",
+      "depends_on": ["google-calendar-fetcher"],
+      "inputs": {
+        "events_json": "/tmp/calendar_events_${RUN_ID}.json"
+      },
+      "outputs": {
+        "summary_text": "/tmp/formatted_summary_${RUN_ID}.txt"
+      },
+      "retry": {
+        "max_attempts": 2,
+        "delay_seconds": 5
+      },
+      "timeout_seconds": 30
+    },
+    {
+      "id": "telegram-delivery",
+      "name": "Telegram Delivery",
+      "description": "Send summary via OpenClaw message() tool",
+      "type": "message",
+      "action": "send",
+      "depends_on": ["summary-formatter"],
+      "inputs": {
+        "message_file": "/tmp/formatted_summary_${RUN_ID}.txt"
+      },
+      "message_config": {
+        "target": "${TELEGRAM_USER_ID}",
+        "channel_type": "telegram",
+        "parse_mode": "Markdown"
+      },
+      "retry": {
+        "max_attempts": 3,
+        "delay_seconds": 10
+      },
+      "timeout_seconds": 30
+    }
+  ],
+  "edges": [
+    {
+      "from": "data-writer",
+      "to": "google-calendar-fetcher",
+      "data": "schema_ready"
+    },
+    {
+      "from": "google-calendar-fetcher",
+      "to": "summary-formatter",
+      "data": "events_json"
+    },
+    {
+      "from": "summary-formatter",
+      "to": "telegram-delivery",
+      "data": "summary_text"
+    }
+  ],
+  "error_handling": {
+    "on_node_failure": "continue_if_possible",
+    "on_dag_failure": "log_and_alert",
+    "alert_channels": ["telegram"]
+  },
+  "logging": {
+    "level": "info",
+    "retain_days": 30
+  }
+}
